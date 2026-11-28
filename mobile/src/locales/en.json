@@ -1,0 +1,55 @@
+{
+  "login": {
+    "title": "Sign in",
+    "identifier": "Employee ID or mobile number",
+    "password": "Password",
+    "submit": "Sign in",
+    "language": "Language"
+  },
+  "common": {
+    "dashboard": "Dashboard",
+    "workers": "Workers",
+    "payments": "Payments",
+    "complaints": "Complaints",
+    "expenses": "Expenses",
+    "notifications": "Notifications",
+    "profile": "Profile",
+    "addWorker": "Add Worker",
+    "addPayment": "Add Payment",
+    "raiseIssue": "Raise an Issue",
+    "search": "Search",
+    "loading": "Loading",
+    "retry": "Retry",
+    "save": "Save",
+    "cancel": "Cancel",
+    "logout": "Logout",
+    "offline": "No network connection"
+  },
+  "account": {
+    "changePassword": "Change password",
+    "currentPassword": "Current password",
+    "newPassword": "New password"
+  },
+  "dashboard": {
+    "active": "Active",
+    "inactive": "Inactive",
+    "foremen": "Foremen",
+    "received": "Total received",
+    "direct": "Direct payments",
+    "workerExpenses": "Worker expenses",
+    "reimbursements": "Reimbursements",
+    "deductions": "Deductions",
+    "expenditure": "Total expenditure",
+    "open": "Open",
+    "resolved": "Resolved",
+    "reports": "Reports and management",
+    "recent": "Recent transactions",
+    "recordedByMe": "Payments I recorded",
+    "today": "Today’s expenditure",
+    "month": "This month’s expenditure",
+    "storage": "Storage usage",
+    "addForeman": "Add foreman",
+    "addExpense": "Add general expense",
+    "workerActivity": "Recent worker activity"
+  }
+}

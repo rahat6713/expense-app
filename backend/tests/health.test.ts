@@ -1,0 +1,2 @@
+import request from 'supertest';import {app} from '../src/app';
+describe('API health',()=>{it('returns healthy response',async()=>{const r=await request(app).get('/api/v1/health');expect(r.status).toBe(200);expect(r.body.success).toBe(true);expect(r.body.data.status).toBe('ok')})});
