@@ -74,9 +74,9 @@ Image uploads use ImageMagick 6 `convert` for image dimensions and JPEG thumbnai
 
 ## Render deployment
 
-Create a Web Service linked to the GitHub repository. Choose the Docker runtime, set the root directory to `backend`, and set the health check to `/api/v1/health`. The Docker image includes ImageMagick and GStreamer and reads the port supplied by Render.
+In Render, choose **New → Blueprint**, connect the GitHub repository, and select the `main` branch. The repository’s `render.yaml` configures a free Docker web service with `backend` as its root directory and `/api/v1/health` as the health check. The Docker image includes ImageMagick and GStreamer and reads the port supplied by Render.
 
-Set `NODE_ENV=production`, `MONGODB_URI`, `MONGODB_DATABASE` and separate random `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` values in the service environment. For a new database, leave `LEGACY_MONGODB_COLLECTIONS` unset or set it to `false`. Allow the service's outbound IP ranges in Atlas. Keep connection strings and passwords in the service environment or a local ignored file.
+Enter the Atlas connection string as `MONGODB_URI` when Render prompts for it. Render generates both JWT secrets. The Blueprint uses a fresh database named `worker_expense_live` in the supplied Atlas deployment. For a new database, leave `LEGACY_MONGODB_COLLECTIONS` unset or set it to `false`. Allow the service's outbound IP ranges in Atlas. Keep connection strings and passwords in the service environment or a local ignored file.
 
 Initialize the live Admin and expense categories once from a trusted workstation. Explicitly set the intended live database connection and name in that terminal before running the bootstrap commands. Use `ADMIN001` or your chosen employee ID and a unique temporary password of at least 12 characters. The Admin must change it at first sign-in.
 
