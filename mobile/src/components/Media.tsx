@@ -14,18 +14,57 @@ export type LocalFile = {
   temporary?: boolean;
 };
 
-export async function uploadMedia(
+export function uploadMedia(
   file: LocalFile,
   entityType: string,
   entityId: string,
   progress?: (value: number) => void,
   signal?: AbortSignal,
 ) {
+  return uploadAttachment(
+    '/media/upload',
+    file,
+    {entityType, entityId},
+    progress,
+    signal,
+  );
+}
+
+export function uploadAttendance(
+  file: LocalFile | undefined,
+  date: string,
+  presentWorkerIds: string[],
+  edit?: {id: string; removedPhotoIds: string[]},
+) {
+  return uploadAttachment(
+    edit ? `/media/attendance/${edit.id}` : '/media/attendance',
+    file,
+    {
+      date,
+      presentWorkerIds: JSON.stringify(presentWorkerIds),
+      ...(edit && {removedPhotoIds: JSON.stringify(edit.removedPhotoIds)}),
+    },
+    undefined,
+    undefined,
+    edit ? 'PUT' : 'POST',
+  );
+}
+
+async function uploadAttachment(
+  path: string,
+  file: LocalFile | undefined,
+  fields: Record<string, string>,
+  progress?: (value: number) => void,
+  signal?: AbortSignal,
+  method: 'POST' | 'PUT' = 'POST',
+) {
   const body = new FormData();
-  body.append('entityType', entityType);
-  body.append('entityId', entityId);
-  body.append('file', file as any);
-  const response = await api.post('/media/upload', body, {
+  for (const [key, value] of Object.entries(fields)) body.append(key, value);
+  if (file) body.append('file', file as any);
+  const response = await api.request({
+    url: path,
+    method,
+    data: body,
     signal,
     headers: {'Content-Type': 'multipart/form-data'},
     onUploadProgress: event => {
@@ -33,7 +72,7 @@ export async function uploadMedia(
         progress?.(Math.round((event.loaded * 100) / event.total));
     },
   });
-  if (file.temporary) NativeModules.MediaTools.deleteTemporaryMedia(file.uri);
+  if (file?.temporary) NativeModules.MediaTools.deleteTemporaryMedia(file.uri);
   return response.data.data.attachmentId as string;
 }
 
@@ -41,11 +80,15 @@ export function FilePicker({
   files,
   setFiles,
   photoOnly,
+  appendPhotos = false,
+  photoLabel = 'Choose profile photo',
   disabled,
 }: {
   files: LocalFile[];
   setFiles: (files: LocalFile[]) => void;
   photoOnly?: boolean;
+  appendPhotos?: boolean;
+  photoLabel?: string;
   disabled?: boolean;
 }) {
   async function choose(capture?: 'photo' | 'video') {
@@ -100,12 +143,12 @@ export function FilePicker({
           }
           accepted.push({...file, name: file.name || 'Attachment'});
         }
-        if (photoOnly)
+        if (photoOnly && !appendPhotos)
           files.forEach(existing => {
             if (existing.temporary)
               NativeModules.MediaTools.deleteTemporaryMedia(existing.uri);
           });
-        setFiles(photoOnly ? accepted.slice(0, 1) : [...files, ...accepted]);
+        setFiles(photoOnly && !appendPhotos ? accepted.slice(0, 1) : [...files, ...accepted]);
       } catch (error) {
         [...picked, ...accepted].forEach(file => {
           if (file.temporary)
@@ -132,9 +175,7 @@ export function FilePicker({
         />
       ))}
       <Action
-        title={
-          photoOnly ? 'Choose profile photo' : 'Attach image, video or PDF'
-        }
+        title={photoOnly ? photoLabel : 'Attach image, video or PDF'}
         disabled={disabled}
         onPress={() => choose()}
       />
@@ -156,7 +197,13 @@ export function FilePicker({
   );
 }
 
-export function Attachment({id}: {id: string}) {
+export function Attachment({
+  id,
+  label = 'Open attachment',
+}: {
+  id: string;
+  label?: string;
+}) {
   const [source, setSource] = useState<{
     uri: string;
     headers: Record<string, string>;
@@ -193,7 +240,7 @@ export function Attachment({id}: {id: string}) {
   return (
     <>
       <Action
-        title={busy ? 'Opening…' : 'Open attachment'}
+        title={busy ? 'Opening…' : label}
         disabled={busy}
         onPress={open}
       />

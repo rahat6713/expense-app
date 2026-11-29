@@ -1,6 +1,6 @@
 import mongoose, { Schema, Types } from "mongoose";
 
-export type Role = "ADMIN" | "FOREMAN" | "WORKER";
+export type Role = "ADMIN" | "FOREMAN" | "WORKER" | "CLIENT";
 const base = { timestamps: true, toJSON: { virtuals: true } };
 const collection = (name: string) =>
   process.env.LEGACY_MONGODB_COLLECTIONS === "true" ? name.toLowerCase() : name;
@@ -13,7 +13,7 @@ const userSchema = new Schema(
     passwordHash: { type: String, required: true, select: false },
     role: {
       type: String,
-      enum: ["ADMIN", "FOREMAN", "WORKER"],
+      enum: ["ADMIN", "FOREMAN", "WORKER", "CLIENT"],
       required: true,
       index: true,
     },
@@ -272,6 +272,42 @@ export const ComplaintMessage = mongoose.model(
   collection("complaintMessages")
 );
 
+export const Attendance = mongoose.model(
+  "Attendance",
+  new Schema(
+    {
+      date: { type: String, required: true, index: true },
+      // New records reserve the date even when an upload races another request.
+      dayKey: { type: String, unique: true, sparse: true },
+      createdBy: { type: Types.ObjectId, ref: "User", required: true },
+      presentWorkerIds: [{ type: Types.ObjectId, ref: "WorkerProfile" }],
+      markedWorkerIds: [{ type: Types.ObjectId, ref: "WorkerProfile" }],
+      attachments: [{ type: Types.ObjectId, ref: "MediaAttachment" }],
+    },
+    base
+  ),
+  "attendance"
+);
+
+const clientPaymentSchema = new Schema(
+  {
+    createdBy: { type: Types.ObjectId, ref: "User", required: true },
+    adminId: { type: Types.ObjectId, ref: "User", required: true, index: true },
+    amountMinor: { type: Number, required: true, min: 1 },
+    currency: { type: String, required: true },
+    paymentDate: { type: Date, required: true, index: true },
+    requestId: { type: String, required: true, select: false },
+    attachments: [{ type: Types.ObjectId, ref: "MediaAttachment" }],
+  },
+  base
+);
+clientPaymentSchema.index({ createdBy: 1, requestId: 1 }, { unique: true });
+export const ClientPayment = mongoose.model(
+  "ClientPayment",
+  clientPaymentSchema,
+  "clientPayments"
+);
+
 const mediaSchema = new Schema(
   {
     gridFsFileId: {
@@ -294,6 +330,8 @@ const mediaSchema = new Schema(
       type: String,
       enum: [
         "WORKER_PROFILE",
+        "ATTENDANCE",
+        "CLIENT_PAYMENT",
         "WORKER_TRANSACTION",
         "GENERAL_EXPENSE",
         "COMPLAINT",
@@ -307,7 +345,7 @@ const mediaSchema = new Schema(
     uploadedBy: { type: Types.ObjectId, ref: "User", required: true },
     uploaderRole: {
       type: String,
-      enum: ["ADMIN", "FOREMAN", "WORKER"],
+      enum: ["ADMIN", "FOREMAN", "WORKER", "CLIENT"],
       required: true,
     },
     checksum: String,

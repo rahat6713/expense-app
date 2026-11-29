@@ -1,7 +1,9 @@
 import {useTranslation} from 'react-i18next';
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
+  Alert,
   Modal,
+  NativeModules,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -13,6 +15,7 @@ import {api} from '../api/client';
 import {
   Action,
   DateField,
+  Dropdown,
   Field,
   Options,
   confirm,
@@ -32,17 +35,21 @@ import {ReportExport} from '../components/ReportExport';
 import {WorkerFilter, WorkerFilterValue} from '../components/WorkerFilter';
 import {WorkerForm} from '../components/WorkerForm';
 import {RootState} from '../store/store';
+import ClientPaymentsScreen from './ClientPaymentsScreen';
 import {showCredentials} from './WorkersScreen';
 
 const methods = ['CASH', 'BANK_TRANSFER', 'ONLINE_PAYMENT', 'CHEQUE', 'OTHER'];
-const types = [
-  'DIRECT_PAYMENT',
-  'WORKER_EXPENSE',
-  'REIMBURSEMENT',
-  'DEDUCTION',
-];
+const directPayment = 'DIRECT_PAYMENT';
 const choices = (values: string[]) =>
   values.map(key => ({key, label: displayCode(key)}));
+const paymentMethods = choices(['CASH', 'ONLINE_PAYMENT']);
+const expenseMethods = choices(methods);
+const paymentCategoryOptions = choices([
+  'ADVANCE_PAYMENT',
+  'DAILY_WAGES',
+  'FOOD_ALLOWANCE',
+  'SALARY',
+]);
 
 function FinancialForm({
   general,
@@ -62,9 +69,8 @@ function FinancialForm({
   const [workers, setWorkers] = useState<any[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
   const [category, setCategory] = useState(
-    record?.category ?? (general ? 'MISCELLANEOUS' : 'OTHER'),
+    record?.category ?? (general ? 'MISCELLANEOUS' : 'SALARY'),
   );
-  const [type, setType] = useState(record?.transactionType ?? 'DIRECT_PAYMENT');
   const [amount, setAmount] = useState(
     record ? (record.amountMinor / 100).toFixed(2) : '',
   );
@@ -91,10 +97,12 @@ function FinancialForm({
   ).current;
 
   useEffect(() => {
-    api
-      .get('/categories', {params: {type: general ? 'GENERAL' : 'WORKER'}})
-      .then(r => setCategories(r.data.data))
-      .catch(e => setError(errorMessage(e)));
+    if (general) {
+      api
+        .get('/categories', {params: {type: 'GENERAL'}})
+        .then(r => setCategories(r.data.data))
+        .catch(e => setError(errorMessage(e)));
+    }
     if (!record)
       api
         .get('/dashboard')
@@ -157,7 +165,7 @@ function FinancialForm({
           : {
               ...common,
               workerId: worker._id,
-              transactionType: type,
+              transactionType: record?.transactionType ?? directPayment,
               paymentDate: timestamp,
               referenceNumber: reference,
             };
@@ -270,23 +278,19 @@ function FinancialForm({
               disabled={!!record}
             />
           )}
-          {!general && (
-            <Options
-              label="Transaction type"
-              options={choices(types)}
-              value={type}
-              choose={setType}
-            />
-          )}
           <Options
             label="Category"
-            options={categories.map(c => ({key: c.code, label: c.name}))}
+            options={
+              general
+                ? categories.map(c => ({key: c.code, label: c.name}))
+                : paymentCategoryOptions
+            }
             value={category}
             choose={setCategory}
           />
           <Options
             label="Payment method"
-            options={choices(methods)}
+            options={general ? expenseMethods : paymentMethods}
             value={method}
             choose={setMethod}
           />
@@ -398,6 +402,20 @@ export default function PaymentsScreen({
 }: any) {
   const {t, i18n} = useTranslation();
   const user = useSelector((state: RootState) => state.auth.user);
+  const [paymentSource, setPaymentSource] = useState('WORKER');
+  const adminHistory = !general && user?.role === 'ADMIN';
+  const paymentSourcePicker = (
+    <Dropdown
+      label="Payment source"
+      placeholder="Select payment source"
+      value={paymentSource}
+      options={[
+        {key: 'WORKER', label: 'Worker payments'},
+        {key: 'CLIENT', label: 'Client payments'},
+      ]}
+      choose={setPaymentSource}
+    />
+  );
   const path = general ? '/general-expenses' : '/transactions';
   const canCreate =
     user?.role === 'ADMIN' || (!general && user?.role === 'FOREMAN');
@@ -411,10 +429,8 @@ export default function PaymentsScreen({
   const [reason, setReason] = useState('');
   const [removed, setRemoved] = useState(false);
   const [method, setMethod] = useState('');
-  const [typeFilter, setTypeFilter] = useState('');
   const [search, setSearch] = useState('');
-  const [min, setMin] = useState('');
-  const [max, setMax] = useState('');
+  const [amountFilter, setAmountFilter] = useState('');
   const [month, setMonth] = useState('');
   const [monthPickerOpen, setMonthPickerOpen] = useState(false);
   const [pickerYear, setPickerYear] = useState(new Date().getFullYear());
@@ -448,22 +464,66 @@ export default function PaymentsScreen({
     endDate?: string;
     [key: string]: unknown;
   }>({});
+  const paymentFilters = useCallback(
+    () => ({
+      ...appliedFilters,
+      worker: workerFilter?._id,
+      type: general ? undefined : directPayment,
+      status: removed ? 'REMOVED' : undefined,
+    }),
+    [appliedFilters, general, removed, workerFilter?._id],
+  );
+  const [exporting, setExporting] = useState(false);
+
+  async function downloadPayments() {
+    setExporting(true);
+    try {
+      const rows: string[][] = [];
+      const params = paymentFilters();
+      const dateTime = new Intl.DateTimeFormat(i18n.resolvedLanguage, {
+        year: 'numeric', month: 'short', day: 'numeric',
+        hour: 'numeric', minute: '2-digit', second: '2-digit',
+      });
+      for (let pageNumber = 1; ; pageNumber += 1) {
+        const {data} = await api.get(path, {
+          params: {...params, page: pageNumber, limit: 100},
+        });
+        for (const item of data.data) {
+          rows.push([
+            item.workerId?.name ?? workerFilter?.name ?? (user?.role === 'WORKER' ? user.name : '—'),
+            `${item.currency} ${(item.amountMinor / 100).toFixed(2)}`,
+            displayCode(item.transactionType),
+            displayCode(item.paymentMethod),
+            displayCode(item.category),
+            item.transactionId,
+            dateTime.format(new Date(item.paymentDate)),
+          ]);
+        }
+        if (pageNumber >= (data.meta?.pages ?? 1)) break;
+      }
+      if (!rows.length) {
+        Alert.alert(t('ui.No records found.', {defaultValue: 'No records found.'}));
+        return;
+      }
+      const saved = await NativeModules.MediaTools.exportPaymentsPdf(JSON.stringify(rows));
+      if (saved) Alert.alert(t('ui.Export saved', {defaultValue: 'Export saved'}));
+    } catch (e) {
+      Alert.alert(t('ui.Export failed', {defaultValue: 'Export failed'}), errorMessage(e));
+    } finally {
+      setExporting(false);
+    }
+  }
+
   const load = useCallback(
     (targetPage: number) =>
       run(async () => {
-        const params = {
-          ...appliedFilters,
-          worker: workerFilter?._id,
-          page: targetPage,
-          limit: 25,
-          status: removed ? 'REMOVED' : undefined,
-        };
+        const params = {...paymentFilters(), page: targetPage, limit: 25};
         const response = await api.get(path, {params});
         setPage(targetPage);
         setItems(response.data.data);
         setPages(response.data.meta?.pages ?? 1);
       }),
-    [appliedFilters, path, removed, run, workerFilter?._id],
+    [path, paymentFilters, run],
   );
 
   function selectMonth(index: number) {
@@ -472,13 +532,14 @@ export default function PaymentsScreen({
     const startDate = `${selected}-01`;
     const endDate = `${selected}-${lastDay}`;
     setMonth(selected);
+    if (!general) setForm(undefined);
     setStart(startDate);
     setEnd(endDate);
     setAppliedFilters(previous => ({...previous, startDate, endDate}));
     setMonthPickerOpen(false);
   }
 
-  function clearMonth() {
+  const clearMonth = useCallback(() => {
     setMonth('');
     setStart('');
     setEnd('');
@@ -488,19 +549,21 @@ export default function PaymentsScreen({
       endDate: undefined,
     }));
     setMonthPickerOpen(false);
-  }
+  }, []);
 
   function applyFilters() {
     try {
+      const exactAmount = amountFilter.trim()
+        ? minorUnits(amountFilter)
+        : undefined;
       setAppliedFilters({
         paymentMethod: method || undefined,
         category: category || undefined,
         startDate: startDate || undefined,
         endDate: endDate || undefined,
         search: search || undefined,
-        type: typeFilter || undefined,
-        minMinor: min ? minorUnits(min) : undefined,
-        maxMinor: max ? minorUnits(max) : undefined,
+        minMinor: exactAmount,
+        maxMinor: exactAmount,
       });
     } catch (error) {
       setError(errorMessage(error));
@@ -508,18 +571,20 @@ export default function PaymentsScreen({
   }
 
   useEffect(() => {
+    if (!general) return;
     api
-      .get('/categories', {params: {type: general ? 'GENERAL' : 'WORKER'}})
+      .get('/categories', {params: {type: 'GENERAL'}})
       .then(r => setCategories(r.data.data))
       .catch(e => setError(errorMessage(e)));
   }, [general]);
   useEffect(() => {
-    load(1);
-  }, [load]);
+    if (user?.role !== 'CLIENT' && paymentSource === 'WORKER') load(1);
+  }, [load, paymentSource, user?.role]);
 
   useEffect(() => {
     const requested = route.params?.workerFilter;
     if (!canFilterWorker || requested === undefined) return;
+    setPaymentSource('WORKER');
     setWorkerFilter(requested);
     setForm(undefined);
     setDetail(undefined);
@@ -527,8 +592,14 @@ export default function PaymentsScreen({
   }, [canFilterWorker, navigation, route.params?.workerFilter]);
 
   useEffect(() => {
-    if (route.params?.create && canCreate) setForm('create');
+    if (route.params?.create && canCreate) {
+      setPaymentSource('WORKER');
+      // The Dashboard shortcut opens creation outside the monthly history view.
+      if (!general) clearMonth();
+      setForm('create');
+    }
     if (route.params?.id && !general) {
+      setPaymentSource('WORKER');
       const id = route.params.id;
       run(async () => {
         setDetail((await api.get(`/transactions/${id}`)).data.data);
@@ -541,6 +612,7 @@ export default function PaymentsScreen({
     route.params?.create,
     general,
     canCreate,
+    clearMonth,
     navigation,
     run,
   ]);
@@ -550,6 +622,10 @@ export default function PaymentsScreen({
     setDetail(undefined);
     load(1);
   }
+
+  if (user?.role === 'CLIENT') return <ClientPaymentsScreen />;
+  if (adminHistory && paymentSource === 'CLIENT')
+    return <ClientPaymentsScreen header={paymentSourcePicker} />;
 
   const editable =
     detail &&
@@ -671,7 +747,8 @@ export default function PaymentsScreen({
         </View>
       ) : (
         <>
-          {canCreate && (
+          {adminHistory && paymentSourcePicker}
+          {canCreate && (general || !month) && (
             <Action
               title={general ? 'Add general expense' : 'Add worker transaction'}
               selected
@@ -759,62 +836,73 @@ export default function PaymentsScreen({
                 value={search}
                 onChangeText={setSearch}
               />
-              <Options
-                label="Transaction type"
-                value={typeFilter}
-                choose={setTypeFilter}
-                options={[{key: '', label: 'All'}, ...choices(types)]}
-              />
               <Field
-                label="Minimum amount"
+                label="Amount"
                 keyboardType="decimal-pad"
-                value={min}
-                onChangeText={setMin}
-              />
-              <Field
-                label="Maximum amount"
-                keyboardType="decimal-pad"
-                value={max}
-                onChangeText={setMax}
+                value={amountFilter}
+                onChangeText={setAmountFilter}
               />
             </>
           )}
           <Options
             label="Category"
             value={category}
-            choose={setCategory}
-            options={[
-              {key: '', label: 'All'},
-              ...categories.map(c => ({key: c.code, label: c.name})),
-            ]}
+            choose={value =>
+              setCategory(!general && value === category ? '' : value)
+            }
+            options={
+              general
+                ? [
+                    {key: '', label: 'All'},
+                    ...categories.map(c => ({key: c.code, label: c.name})),
+                  ]
+                : paymentCategoryOptions
+            }
           />
           <Options
             label="Payment method"
             value={method}
-            choose={setMethod}
-            options={[{key: '', label: 'All'}, ...choices(methods)]}
+            choose={value =>
+              setMethod(!general && value === method ? '' : value)
+            }
+            options={
+              general
+                ? [{key: '', label: 'All'}, ...expenseMethods]
+                : paymentMethods
+            }
           />
-          <DateField
-            label="From date"
-            value={startDate}
-            onChange={value => {
-              setMonth('');
-              setStart(value);
-            }}
-          />
-          <DateField
-            label="To date"
-            value={endDate}
-            onChange={value => {
-              setMonth('');
-              setEnd(value);
-            }}
-          />
+          {general && (
+            <>
+              <DateField
+                label="From date"
+                value={startDate}
+                onChange={value => {
+                  setMonth('');
+                  setStart(value);
+                }}
+              />
+              <DateField
+                label="To date"
+                value={endDate}
+                onChange={value => {
+                  setMonth('');
+                  setEnd(value);
+                }}
+              />
+            </>
+          )}
           <Action
             title="Apply filters"
             onPress={applyFilters}
             disabled={busy}
           />
+          {!general && month && (
+            <Action
+              title="Download payments PDF"
+              disabled={busy || exporting || !items.length}
+              onPress={downloadPayments}
+            />
+          )}
           {user?.role === 'WORKER' && (
             <ReportExport
               dates={{

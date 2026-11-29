@@ -20,6 +20,7 @@ const accountRoles = [
   {key: 'ADMIN', label: 'Admin'},
   {key: 'FOREMAN', label: 'Foreman'},
   {key: 'WORKER', label: 'Worker'},
+  {key: 'CLIENT', label: 'Client'},
 ];
 export function WorkerForm({
   worker,

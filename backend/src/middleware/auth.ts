@@ -8,10 +8,11 @@ export interface AuthedRequest extends Request {
   user?: any;
 }
 
-export async function authenticate(
+async function authenticateUser(
   req: AuthedRequest,
   res: Response,
-  next: NextFunction
+  next: NextFunction,
+  allowClient: boolean
 ) {
   const header = req.headers.authorization;
   if (!header?.startsWith("Bearer "))
@@ -45,12 +46,20 @@ export async function authenticate(
         "Change your temporary password first"
       );
     }
+    if (user.role === "CLIENT" && !allowClient)
+      return fail(res, 403, "FORBIDDEN", "Insufficient permission");
     req.user = user;
     next();
   } catch (error) {
     next(error);
   }
 }
+
+export const authenticate = (req: AuthedRequest, res: Response, next: NextFunction) =>
+  authenticateUser(req, res, next, false);
+
+export const authenticateClientAccess = (req: AuthedRequest, res: Response, next: NextFunction) =>
+  authenticateUser(req, res, next, true);
 
 export function authorize(...roles: Role[]) {
   return (req: AuthedRequest, res: Response, next: NextFunction) => {

@@ -26,6 +26,7 @@ import WorkersScreen from './src/screens/WorkersScreen';
 import PaymentsScreen, {
   GeneralExpensesScreen,
 } from './src/screens/PaymentsScreen';
+import AttendanceScreen from './src/screens/AttendanceScreen';
 import OperationsScreen from './src/screens/OperationsScreen';
 import ComplaintsScreen from './src/screens/ComplaintsScreen';
 import NotificationsScreen from './src/screens/NotificationsScreen';
@@ -38,7 +39,9 @@ function Tabs() {
   const {t} = useTranslation();
   const u = useSelector((s: RootState) => s.auth.user);
   const [unread, setUnread] = useState(0);
+  const client = u?.role === 'CLIENT';
   useEffect(() => {
+    if (client) return;
     let active = true;
     function sync() {
       if (AppState.currentState !== 'active') return;
@@ -57,7 +60,27 @@ function Tabs() {
       clearInterval(timer);
       subscription.remove();
     };
-  }, []);
+  }, [client]);
+  if (client) {
+    return (
+      <Tab.Navigator
+        screenOptions={{
+          headerStyle: {backgroundColor: '#13283F'},
+          headerTintColor: '#FFF',
+        }}>
+        <Tab.Screen
+          name="Payments"
+          component={PaymentsScreen}
+          options={{title: t('common.payments')}}
+        />
+        <Tab.Screen
+          name="Profile"
+          component={ProfileScreen}
+          options={{title: t('common.profile')}}
+        />
+      </Tab.Navigator>
+    );
+  }
   return (
     <Tab.Navigator
       screenOptions={{
@@ -118,6 +141,13 @@ function Tabs() {
             }}
           />
         </>
+      )}
+      {(u?.role === 'ADMIN' || u?.role === 'WORKER') && (
+        <Tab.Screen
+          name="Attendance"
+          component={AttendanceScreen}
+          options={{title: t('ui.Attendance', {defaultValue: 'Attendance'})}}
+        />
       )}
       <Tab.Screen
         name="Profile"

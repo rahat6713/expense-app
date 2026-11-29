@@ -9,9 +9,10 @@ import {
 import { asyncRouter } from "../utils/router";
 import bcrypt from "bcryptjs";
 import crypto from "crypto";
-import { authenticate, authorize, AuthedRequest } from "../middleware/auth";
+import { authenticate, authenticateClientAccess, authorize, AuthedRequest } from "../middleware/auth";
 import {
   User,
+  ClientPayment,
   WorkerProfile,
   WorkerTransaction,
   GeneralExpense,
@@ -52,7 +53,7 @@ const duplicateKey = (error: any, res: any) => {
   throw error;
 };
 
-r.get("/users/me", authenticate, async (req: AuthedRequest, res) =>
+r.get("/users/me", authenticateClientAccess, async (req: AuthedRequest, res) =>
   ok(res, {
     id: req.user._id,
     name: req.user.name,
@@ -62,7 +63,7 @@ r.get("/users/me", authenticate, async (req: AuthedRequest, res) =>
     mustChangePassword: req.user.mustChangePassword,
   })
 );
-r.put("/users/me/language", authenticate, async (req: AuthedRequest, res) => {
+r.put("/users/me/language", authenticateClientAccess, async (req: AuthedRequest, res) => {
   if (!["en", "hi", "zh"].includes(req.body.language))
     return fail(res, 400, "VALIDATION", "Unsupported language");
   req.user.preferredLanguage = req.body.language;
@@ -70,7 +71,7 @@ r.put("/users/me/language", authenticate, async (req: AuthedRequest, res) => {
   return ok(res, { language: req.user.preferredLanguage });
 });
 
-function createStaffAccount(role: "ADMIN" | "FOREMAN") {
+function createStaffAccount(role: "ADMIN" | "FOREMAN" | "CLIENT") {
   return async (req: AuthedRequest, res: import("express").Response) => {
     try {
       const { name, mobile, preferredLanguage = "en" } = req.body ?? {};
@@ -81,7 +82,7 @@ function createStaffAccount(role: "ADMIN" | "FOREMAN") {
         !mobile.trim()
       )
         return fail(res, 400, "VALIDATION", "Name and mobile are required");
-      const employeeId = `${role === "ADMIN" ? "ADM" : "FOR"}-${crypto
+      const employeeId = `${{ ADMIN: "ADM", FOREMAN: "FOR", CLIENT: "CLI" }[role]}-${crypto
         .randomBytes(6)
         .toString("hex")
         .toUpperCase()}`;
@@ -138,11 +139,103 @@ r.post(
   authorize("ADMIN"),
   async (req: AuthedRequest, res) => {
     const role = req.body?.role;
-    if (role !== "ADMIN" && role !== "FOREMAN")
-      return fail(res, 400, "VALIDATION", "Select Admin or Foreman");
+    if (role !== "ADMIN" && role !== "FOREMAN" && role !== "CLIENT")
+      return fail(res, 400, "VALIDATION", "Select Admin, Foreman or Client");
     return createStaffAccount(role)(req, res);
   }
 );
+r.get(
+  "/client-payments/admins",
+  authenticateClientAccess,
+  authorize("CLIENT"),
+  async (_req, res) => {
+    const admins = await User.find({ role: "ADMIN", active: true })
+      .select("name employeeId")
+      .sort({ name: 1, employeeId: 1 })
+      .lean();
+    return ok(res, { admins, currency: await currentCurrency() });
+  }
+);
+
+r.get(
+  "/client-payments/clients",
+  authenticate,
+  authorize("ADMIN"),
+  async (req: AuthedRequest, res) => {
+    const clientIds = await ClientPayment.distinct("createdBy", { adminId: req.user._id });
+    const clients = await User.find({ _id: { $in: clientIds } })
+      .select("name employeeId")
+      .sort({ name: 1, employeeId: 1 })
+      .lean();
+    return ok(res, clients);
+  }
+);
+
+r.get(
+  "/client-payments",
+  authenticateClientAccess,
+  authorize("ADMIN", "CLIENT"),
+  async (req: AuthedRequest, res) => {
+    const clientId = req.query.client;
+    if (clientId !== undefined &&
+      (typeof clientId !== "string" || !mongoose.isObjectIdOrHexString(clientId)))
+      return fail(res, 400, "VALIDATION", "Invalid client");
+    const dates = reportDates(req.query.startDate, req.query.endDate);
+    const scope = {
+      ...(req.user.role === "ADMIN"
+        ? { adminId: req.user._id, ...(clientId && { createdBy: clientId }) }
+        : { createdBy: req.user._id }),
+      ...(dates && { paymentDate: dates }),
+    };
+    const page = Math.max(1, Math.min(100000, Math.floor(Number(req.query.page) || 1)));
+    const limit = 25;
+    const [items, total] = await Promise.all([
+      ClientPayment.find(scope)
+        .populate("adminId createdBy", "name employeeId")
+        .sort({ paymentDate: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      ClientPayment.countDocuments(scope),
+    ]);
+    return ok(res, items, "Client payments retrieved", { page, pages: Math.ceil(total / limit) });
+  }
+);
+
+r.post(
+  "/client-payments",
+  authenticateClientAccess,
+  authorize("CLIENT"),
+  async (req: AuthedRequest, res) => {
+    const { adminId, amountMinor, paymentDate, requestId } = req.body ?? {};
+    const date = typeof paymentDate === "string" ? new Date(paymentDate) : null;
+    if (
+      typeof adminId !== "string" || !mongoose.isObjectIdOrHexString(adminId) ||
+      !Number.isSafeInteger(amountMinor) || amountMinor < 1 ||
+      !date || !Number.isFinite(date.valueOf()) ||
+      typeof requestId !== "string" || !/^[a-z0-9-]{1,100}$/i.test(requestId)
+    ) return fail(res, 400, "VALIDATION", "Select an admin and enter a valid amount and date");
+
+    const key = { createdBy: req.user._id, requestId };
+    const previous = await ClientPayment.findOne(key);
+    if (previous) return ok(res, previous);
+    if (!await User.exists({ _id: adminId, role: "ADMIN", active: true }))
+      return fail(res, 400, "VALIDATION", "Select an active admin");
+    try {
+      const payment = await ClientPayment.create({
+        ...key, adminId, amountMinor, paymentDate: date, currency: await currentCurrency(),
+      });
+      const result = payment.toObject();
+      return ok(res, { _id: result._id });
+    } catch (error) {
+      if ((error as { code?: number }).code !== 11000) throw error;
+      const existing = await ClientPayment.findOne(key);
+      if (!existing) throw error;
+      return ok(res, existing);
+    }
+  }
+);
+
 r.get("/foremen", authenticate, authorize("ADMIN"), async (req, res) => {
   const users = await User.find({ role: "FOREMAN" }).select(
     "name mobile employeeId active"

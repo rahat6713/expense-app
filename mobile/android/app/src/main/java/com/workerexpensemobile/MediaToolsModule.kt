@@ -9,6 +9,12 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Paint
+import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import org.json.JSONArray
+import org.json.JSONObject
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
@@ -43,7 +49,7 @@ class MediaToolsModule(private val reactContext: ReactApplicationContext) : Reac
   private val captureDirectory = File(reactContext.cacheDir, "worker-captures")
   private data class Capture(val file: File, val uri: Uri, val video: Boolean, val promise: Promise)
   private var pendingCapture: Capture? = null
-  private data class Report(val content: String, val pdf: Boolean, val promise: Promise)
+  private data class Report(val content: String, val pdf: Boolean, val promise: Promise, val payments: Boolean)
   private var pendingReport: Report? = null
 
   init {
@@ -236,6 +242,14 @@ class MediaToolsModule(private val reactContext: ReactApplicationContext) : Reac
   }
 
   @ReactMethod fun exportReport(content: String, pdf: Boolean, promise: Promise) {
+    openReport(content, pdf, false, promise)
+  }
+
+  @ReactMethod fun exportPaymentsPdf(content: String, promise: Promise) {
+    openReport(content, true, true, promise)
+  }
+
+  private fun openReport(content: String, pdf: Boolean, payments: Boolean, promise: Promise) {
     val activity = currentActivity ?: return promise.reject("EXPORT_FAILED", "No active screen")
     activity.runOnUiThread {
       if (pendingReport != null) {
@@ -243,11 +257,15 @@ class MediaToolsModule(private val reactContext: ReactApplicationContext) : Reac
         return@runOnUiThread
       }
       try {
-        pendingReport = Report(content, pdf, promise)
+        pendingReport = Report(content, pdf, promise, payments)
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
           addCategory(Intent.CATEGORY_OPENABLE)
           type = if (pdf) "application/pdf" else "text/csv"
-          putExtra(Intent.EXTRA_TITLE, if (pdf) "financial-records.pdf" else "financial-records.csv")
+          putExtra(Intent.EXTRA_TITLE, when {
+            payments -> "payments.pdf"
+            pdf -> "financial-records.pdf"
+            else -> "financial-records.csv"
+          })
         }
         activity.startActivityForResult(intent, exportRequest)
       } catch (e: Exception) {
@@ -264,6 +282,10 @@ class MediaToolsModule(private val reactContext: ReactApplicationContext) : Reac
       stream.use { output ->
         if (!report.pdf) {
           output.write(report.content.toByteArray(Charsets.UTF_8))
+        } else if (report.payments) {
+          val client = report.content.startsWith("{")
+          val rows = if (client) JSONObject(report.content).getJSONArray("rows") else JSONArray(report.content)
+          writePaymentsPdf(output, rows, client)
         } else {
           val pdf = PdfDocument()
           try {
@@ -292,6 +314,81 @@ class MediaToolsModule(private val reactContext: ReactApplicationContext) : Reac
       report.promise.resolve(true)
     } catch (e: Exception) {
       report.promise.reject("EXPORT_FAILED", e)
+    }
+  }
+
+  private fun writePaymentsPdf(output: java.io.OutputStream, rows: JSONArray, client: Boolean) {
+    val headers = if (client) listOf("Recipient admin", "Admin ID", "Amount", "Date and time")
+      else listOf("Worker name", "Amount", "Payment type", "Payment method",
+      "Category", "Transaction ID", "Date and time")
+    val widths = if (client) listOf(235, 167, 140, 240) else listOf(115, 85, 100, 100, 100, 140, 142)
+    val amountColumn = if (client) 2 else 1
+    val totals = sortedMapOf<String, java.math.BigDecimal>()
+    for (index in 0 until rows.length()) {
+      val amount = rows.getJSONArray(index).getString(amountColumn)
+      val (currency, value) = amount.split(' ', limit = 2)
+      totals[currency] = (totals[currency] ?: java.math.BigDecimal.ZERO) + value.toBigDecimal()
+    }
+    val totalRows = totals.map { (currency, amount) ->
+      headers.indices.map { column ->
+        when (column) {
+          0 -> "Total"
+          amountColumn -> "$currency ${amount.toPlainString()}"
+          else -> ""
+        }
+      }
+    }
+    val body = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 10f }
+    val bold = TextPaint(body).apply { typeface = Typeface.DEFAULT_BOLD }
+    val rule = Paint().apply { color = 0xffd4dce3.toInt() }
+    val pdf = PdfDocument()
+    try {
+      var index = 0
+      var pageNumber = 0
+      var totalIndex = 0
+      while (index < rows.length() || totalIndex < totalRows.size) {
+        val page = pdf.startPage(PdfDocument.PageInfo.Builder(842, 595, ++pageNumber).create())
+        val canvas = page.canvas
+        canvas.drawText("Payment history", 30f, 30f, TextPaint(bold).apply { textSize = 18f })
+        var y = 48f
+        fun drawRow(values: List<String>, paint: TextPaint): Boolean {
+          val cells = values.mapIndexed { column, value ->
+            StaticLayout.Builder.obtain(value, 0, value.length, paint, widths[column] - 12)
+              .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+              .setMaxLines(6)
+              .setEllipsize(android.text.TextUtils.TruncateAt.END)
+              .build()
+          }
+          val height = cells.maxOf { it.height } + 12
+          if (y + height > 555f) return false
+          var x = 30f
+          cells.forEachIndexed { column, cell ->
+            canvas.save()
+            canvas.translate(x + 6, y + 6)
+            cell.draw(canvas)
+            canvas.restore()
+            x += widths[column]
+          }
+          y += height
+          canvas.drawLine(30f, y, 812f, y, rule)
+          return true
+        }
+        drawRow(headers, bold)
+        while (index < rows.length()) {
+          val row = rows.getJSONArray(index)
+          if (!drawRow(headers.indices.map { row.getString(it) }, body)) break
+          index++
+        }
+        while (index == rows.length() && totalIndex < totalRows.size) {
+          if (!drawRow(totalRows[totalIndex], bold)) break
+          totalIndex++
+        }
+        canvas.drawText(pageNumber.toString(), 790f, 575f, body)
+        pdf.finishPage(page)
+      }
+      pdf.writeTo(output)
+    } finally {
+      pdf.close()
     }
   }
 

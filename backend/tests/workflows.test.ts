@@ -13,6 +13,8 @@ import {
   AuditLog,
   WorkerTransaction,
   MediaAttachment,
+  Attendance,
+  ClientPayment,
   RefreshToken,
 } from "../src/models/core";
 import { env } from "../src/config/env";
@@ -35,6 +37,8 @@ integration("role-based financial and GridFS workflows", () => {
       AuditLog.init(),
       RefreshToken.init(),
       MediaAttachment.init(),
+      Attendance.init(),
+      ClientPayment.init(),
     ]);
     await User.create({
       employeeId: "QAADMIN",
@@ -335,6 +339,199 @@ integration("role-based financial and GridFS workflows", () => {
         .db!.collection(`${env.gridfsBucket}.files`)
         .countDocuments()
     ).toBe(8);
+
+    const attendanceUpload = (
+      auth: Record<string, string>,
+      date: string,
+      present: string[] = []
+    ) =>
+      request(app)
+        .post(`${api}/media/attendance`)
+        .set(auth)
+        .field("date", date)
+        .field("presentWorkerIds", JSON.stringify(present))
+        .attach("file", png, {
+          filename: "attendance.png",
+          contentType: "image/png",
+        });
+    const attendanceDate = "2026-11-28";
+    await attendanceUpload(workerAuth, attendanceDate).expect(403);
+    await attendanceUpload(foremanAuth, attendanceDate).expect(403);
+    await attendanceUpload(adminAuth, "2026-02-30").expect(400);
+    const attendance = await attendanceUpload(adminAuth, attendanceDate, [
+      profile._id,
+    ]).expect(200);
+    await attendanceUpload(adminAuth, attendanceDate, [second._id]).expect(409);
+    const attendancePath = `${api}/media/${attendance.body.data.attachmentId}`;
+    await request(app).get(attendancePath).set(foremanAuth).expect(404);
+    await request(app)
+      .get(attendancePath)
+      .set(workerAuth)
+      .expect("Content-Type", "image/png")
+      .expect(200);
+    // A pre-existing photo-only duplicate should remain visible in the day.
+    const legacyId = new mongoose.Types.ObjectId();
+    await Attendance.create({
+      _id: legacyId,
+      date: attendanceDate,
+      createdBy: (await Attendance.findById(attendance.body.data.attendanceId))!.createdBy,
+      attachments: [attendance.body.data.attachmentId],
+    });
+    await Attendance.updateOne(
+      { _id: attendance.body.data.attendanceId },
+      { $set: { attachments: [] } }
+    );
+    await MediaAttachment.updateOne(
+      { _id: attendance.body.data.attachmentId },
+      { $set: { entityId: legacyId } }
+    );
+    const editAttendance = (auth: Record<string, string>, present: string[]) =>
+      request(app)
+        .put(`${api}/media/attendance/${attendance.body.data.attendanceId}`)
+        .set(auth)
+        .field("date", attendanceDate)
+        .field("presentWorkerIds", JSON.stringify(present));
+    const getWorkerDay = () => request(app)
+      .get(`${api}/media/attendance`)
+      .set(workerAuth)
+      .query({ date: attendanceDate })
+      .expect(200);
+    const dateView = await getWorkerDay();
+    expect(dateView.body.data.workerName).toBe(profile.name);
+    expect(dateView.body.data.entries).toEqual([{
+      id: attendance.body.data.attendanceId,
+      photos: [attendance.body.data.attachmentId],
+      status: "Present",
+    }]);
+    await editAttendance(workerAuth, []).expect(403);
+    const addedPhoto = await editAttendance(adminAuth, [second._id])
+      .attach("file", png, { filename: "new.png", contentType: "image/png" })
+      .expect(200);
+    const changedDay = await getWorkerDay();
+    expect(changedDay.body.data.entries[0].photos).toEqual(
+      expect.arrayContaining([attendance.body.data.attachmentId, addedPhoto.body.data.attachmentId])
+    );
+    expect(changedDay.body.data.entries[0].status).toBe("Absent");
+    await editAttendance(adminAuth, [])
+      .field("removedPhotoIds", JSON.stringify([attendance.body.data.attachmentId]))
+      .expect(200);
+    expect((await getWorkerDay()).body.data.entries).toEqual([{
+      id: attendance.body.data.attendanceId,
+      photos: [addedPhoto.body.data.attachmentId],
+      status: "Absent",
+    }]);
+    await request(app).get(attendancePath).set(workerAuth).expect(404);
+    const emptyDate = await request(app)
+      .get(`${api}/media/attendance`)
+      .set(workerAuth)
+      .query({ date: "2026-11-27" })
+      .expect(200);
+    expect(emptyDate.body.data.entries).toEqual([]);
+    const saveWithoutPhoto = (present: string[]) =>
+      request(app)
+        .post(`${api}/media/attendance`)
+        .set(adminAuth)
+        .field("date", "2026-11-27")
+        .field("presentWorkerIds", JSON.stringify(present));
+    await saveWithoutPhoto([]).expect(400);
+    const competingSaves = await Promise.all([
+      saveWithoutPhoto([profile._id]),
+      saveWithoutPhoto([profile._id]),
+    ]);
+    expect(competingSaves.map((response) => response.status).sort()).toEqual([200, 409]);
+    const markedWithoutPhoto = await request(app)
+      .get(`${api}/media/attendance`)
+      .set(workerAuth)
+      .query({ date: "2026-11-27" })
+      .expect(200);
+    expect(markedWithoutPhoto.body.data.entries).toEqual([
+      { id: expect.any(String), photos: [], status: "Present" },
+    ]);
+
+
+    const adminDay = await request(app)
+      .get(`${api}/media/attendance`)
+      .set(adminAuth)
+      .query({ date: "2026-11-27" })
+      .expect(200);
+    expect(adminDay.body.data.entries).toEqual([
+      expect.objectContaining({
+        photos: [],
+        markedCount: expect.any(Number),
+        presentWorkers: [
+          { id: profile._id, name: profile.name, workerId: profile.workerId },
+        ],
+      }),
+    ]);
+    expect(adminDay.body.data.entries[0].markedCount).toBeGreaterThanOrEqual(2);
+
+    const clientRecord = await request(app)
+      .post(`${api}/users`).set(adminAuth)
+      .send({ role: "CLIENT", name: "QA Client", mobile: "+971555000091" })
+      .expect(200);
+    const client = await signIn(
+      clientRecord.body.data.employeeId,
+      clientRecord.body.data.temporaryPassword
+    );
+    const clientAuth = { Authorization: `Bearer ${client.accessToken}` };
+    const otherAdmin = await signIn(
+      newAdmin.body.data.employeeId,
+      newAdmin.body.data.temporaryPassword
+    );
+    const otherAdminAuth = { Authorization: `Bearer ${otherAdmin.accessToken}` };
+    for (const endpoint of ["dashboard", "workers", "transactions", "notifications"]) {
+      await request(app).get(`${api}/${endpoint}`).set(clientAuth).expect(403);
+    }
+    const adminChoices = await request(app)
+      .get(`${api}/client-payments/admins`).set(clientAuth).expect(200);
+    expect(adminChoices.body.data.admins).toEqual(expect.arrayContaining([
+      expect.objectContaining({ _id: admin.user.id }),
+    ]));
+    const handover = {
+      adminId: admin.user.id, amountMinor: 2000,
+      paymentDate: "2026-11-28T14:25:00.000Z", requestId: "qa-client-handover",
+    };
+    const submitHandover = () => request(app)
+      .post(`${api}/client-payments`).set(clientAuth).send(handover).expect(200);
+    const payment = (await submitHandover()).body.data;
+    expect((await submitHandover()).body.data._id).toBe(payment._id);
+    await request(app).post(`${api}/client-payments`).set(clientAuth)
+      .send({ ...handover, requestId: "invalid-recipient", adminId: foreman.user.id })
+      .expect(400);
+    const photoProof = await request(app)
+      .post(`${api}/media/upload`).set(clientAuth)
+      .field("entityType", "CLIENT_PAYMENT").field("entityId", payment._id)
+      .attach("file", png, { filename: "proof.png", contentType: "image/png" })
+      .expect(200);
+    const proofId = photoProof.body.data.attachmentId;
+    for (const auth of [adminAuth, clientAuth]) {
+      const history = await request(app).get(`${api}/client-payments`).set(auth).expect(200);
+      expect(history.body.data).toHaveLength(1);
+      expect(history.body.data[0]).toEqual(expect.objectContaining({
+        amountMinor: handover.amountMinor, paymentDate: handover.paymentDate,
+        attachments: [proofId],
+      }));
+      await request(app).get(`${api}/media/${proofId}`).set(auth).expect(200);
+    }
+    expect((await request(app).get(`${api}/client-payments`)
+      .set(otherAdminAuth).expect(200)).body.data).toEqual([]);
+    const clientMonth = (month: string) => request(app)
+      .get(`${api}/client-payments`).set(clientAuth)
+      .query({ startDate: `2026-${month}-01T00:00:00Z`, endDate: `2026-${month}-30T23:59:59Z` })
+      .expect(200);
+    expect((await clientMonth("11")).body.data).toHaveLength(1);
+    expect((await clientMonth("10")).body.data).toEqual([]);
+    const clientChoices = await request(app)
+      .get(`${api}/client-payments/clients`).set(adminAuth).expect(200);
+    expect(clientChoices.body.data.map((account: { _id: string }) => account._id))
+      .toEqual([client.user.id]);
+    const filteredClientHistory = (id: string) => request(app)
+      .get(`${api}/client-payments`).set(adminAuth).query({ client: id }).expect(200);
+    expect((await filteredClientHistory(client.user.id)).body.data).toHaveLength(1);
+    expect((await filteredClientHistory(otherAdmin.user.id)).body.data).toEqual([]);
+    await request(app).get(`${api}/client-payments`).set(workerAuth).expect(403);
+    await request(app).get(`${api}/media/${proofId}`).set(otherAdminAuth).expect(404);
+    await request(app).get(`${api}/media/${proofId}`).set(workerAuth).expect(404);
 
     const otherTransaction = await request(app)
       .post(`${api}/transactions`)

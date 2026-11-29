@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "crypto";
 import rateLimit from "express-rate-limit";
 import { User, RefreshToken } from "../models/core";
 import { env } from "../config/env";
-import { authenticate, AuthedRequest } from "../middleware/auth";
+import { authenticateClientAccess, AuthedRequest } from "../middleware/auth";
 import { ok, fail } from "../utils/response";
 import { asyncRouter } from "../utils/router";
 
@@ -112,7 +112,7 @@ r.post("/refresh", async (req, res) => {
   return ok(res, await issueSession(user));
 });
 
-r.post("/logout", authenticate, async (req: AuthedRequest, res) => {
+r.post("/logout", authenticateClientAccess, async (req: AuthedRequest, res) => {
   await User.updateOne(
     { _id: req.user._id },
     { $set: { sessionVersion: randomUUID() } }
@@ -124,7 +124,7 @@ r.post("/logout", authenticate, async (req: AuthedRequest, res) => {
   return ok(res, null, "Logged out");
 });
 
-r.post("/change-password", authenticate, async (req: AuthedRequest, res) => {
+r.post("/change-password", authenticateClientAccess, async (req: AuthedRequest, res) => {
   const { currentPassword, newPassword } = req.body ?? {};
   if (
     typeof newPassword !== "string" ||
