@@ -262,6 +262,7 @@ class MediaToolsModule(private val reactContext: ReactApplicationContext) : Reac
           addCategory(Intent.CATEGORY_OPENABLE)
           type = if (pdf) "application/pdf" else "text/csv"
           putExtra(Intent.EXTRA_TITLE, when {
+            payments && content.startsWith("{\"attendance\":true") -> "attendance.pdf"
             payments -> "payments.pdf"
             pdf -> "financial-records.pdf"
             else -> "financial-records.csv"
@@ -285,7 +286,12 @@ class MediaToolsModule(private val reactContext: ReactApplicationContext) : Reac
         } else if (report.payments) {
           val client = report.content.startsWith("{")
           val rows = if (client) JSONObject(report.content).getJSONArray("rows") else JSONArray(report.content)
-          writePaymentsPdf(output, rows, client)
+          val attendance = client && JSONObject(report.content).optBoolean("attendance")
+          if (attendance) {
+            writeAttendancePdf(output, JSONObject(report.content).getJSONArray("dates"), rows)
+          } else {
+            writePaymentsPdf(output, rows, client)
+          }
         } else {
           val pdf = PdfDocument()
           try {
@@ -338,57 +344,101 @@ class MediaToolsModule(private val reactContext: ReactApplicationContext) : Reac
         }
       }
     }
-    val body = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 10f }
-    val bold = TextPaint(body).apply { typeface = Typeface.DEFAULT_BOLD }
-    val rule = Paint().apply { color = 0xffd4dce3.toInt() }
+    val tableRows = (0 until rows.length()).map { index ->
+      val row = rows.getJSONArray(index)
+      headers.indices.map { row.getString(it) }
+    }
     val pdf = PdfDocument()
     try {
-      var index = 0
-      var pageNumber = 0
-      var totalIndex = 0
-      while (index < rows.length() || totalIndex < totalRows.size) {
-        val page = pdf.startPage(PdfDocument.PageInfo.Builder(842, 595, ++pageNumber).create())
-        val canvas = page.canvas
-        canvas.drawText("Payment history", 30f, 30f, TextPaint(bold).apply { textSize = 18f })
-        var y = 48f
-        fun drawRow(values: List<String>, paint: TextPaint): Boolean {
-          val cells = values.mapIndexed { column, value ->
-            StaticLayout.Builder.obtain(value, 0, value.length, paint, widths[column] - 12)
-              .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-              .setMaxLines(6)
-              .setEllipsize(android.text.TextUtils.TruncateAt.END)
-              .build()
-          }
-          val height = cells.maxOf { it.height } + 12
-          if (y + height > 555f) return false
-          var x = 30f
-          cells.forEachIndexed { column, cell ->
-            canvas.save()
-            canvas.translate(x + 6, y + 6)
-            cell.draw(canvas)
-            canvas.restore()
-            x += widths[column]
-          }
-          y += height
-          canvas.drawLine(30f, y, 812f, y, rule)
-          return true
-        }
-        drawRow(headers, bold)
-        while (index < rows.length()) {
+      drawTable(pdf, "Payment history", headers, widths, tableRows, totalRows)
+      pdf.writeTo(output)
+    } finally {
+      pdf.close()
+    }
+  }
+
+  private fun writeAttendancePdf(output: java.io.OutputStream, dates: JSONArray, rows: JSONArray) {
+    val dateGroups = (0 until dates.length()).groupBy { dates.getString(it).take(7) }
+    val pdf = PdfDocument()
+    try {
+      for ((month, columns) in dateGroups) {
+        val headers = listOf("Name") + columns.map { dates.getString(it).takeLast(2).toInt().toString() } +
+          "Total present"
+        val dayWidth = minOf(44, 570 / columns.size)
+        val widths = listOf(710 - dayWidth * columns.size) + List(columns.size) { dayWidth } + 72
+        val tableRows = (0 until rows.length()).map { index ->
           val row = rows.getJSONArray(index)
-          if (!drawRow(headers.indices.map { row.getString(it) }, body)) break
-          index++
+          val marks = columns.map { row.getString(it + 1) }
+          listOf(row.getString(0)) + marks + marks.count { it == "P" }.toString()
         }
-        while (index == rows.length() && totalIndex < totalRows.size) {
-          if (!drawRow(totalRows[totalIndex], bold)) break
-          totalIndex++
-        }
-        canvas.drawText(pageNumber.toString(), 790f, 575f, body)
-        pdf.finishPage(page)
+        drawTable(pdf, "Attendance · $month", headers, widths, tableRows,
+          legend = "P = Present   A = Absent   NM = Not marked   Total present counts the dates shown.")
       }
       pdf.writeTo(output)
     } finally {
       pdf.close()
+    }
+  }
+
+  private fun drawTable(
+    pdf: PdfDocument,
+    title: String,
+    headers: List<String>,
+    widths: List<Int>,
+    rows: List<List<String>>,
+    totalRows: List<List<String>> = emptyList(),
+    legend: String? = null,
+  ) {
+    val body = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 10f }
+    val bold = TextPaint(body).apply { typeface = Typeface.DEFAULT_BOLD }
+    val rule = Paint().apply { color = 0xffd4dce3.toInt() }
+    var index = 0
+    var pageNumber = pdf.pages.size
+    var totalIndex = 0
+    while (index < rows.size || totalIndex < totalRows.size) {
+      val page = pdf.startPage(PdfDocument.PageInfo.Builder(842, 595, ++pageNumber).create())
+      val canvas = page.canvas
+      canvas.drawText(title, 30f, 30f, TextPaint(bold).apply { textSize = 18f })
+      var y = 48f
+      if (legend != null) {
+        canvas.drawText(legend, 30f, y, body)
+        y += 10f
+      }
+      fun drawRow(values: List<String>, paint: TextPaint): Boolean {
+        val cells = values.mapIndexed { column, value ->
+          StaticLayout.Builder.obtain(value, 0, value.length, paint, widths[column] - if (legend == null) 12 else 3)
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setMaxLines(6)
+            .setEllipsize(android.text.TextUtils.TruncateAt.END)
+            .build()
+        }
+        val height = cells.maxOf { it.height } + 12
+        if (y + height > 555f) return false
+        var x = 30f
+        cells.forEachIndexed { column, cell ->
+          canvas.save()
+          canvas.translate(x + if (legend == null) 6 else 2, y + 6)
+          cell.draw(canvas)
+          canvas.restore()
+          if (legend != null) canvas.drawLine(x, y, x, y + height, rule)
+          x += widths[column]
+        }
+        if (legend != null) canvas.drawLine(x, y, x, y + height, rule)
+        y += height
+        canvas.drawLine(30f, y, 812f, y, rule)
+        return true
+      }
+      drawRow(headers, bold)
+      while (index < rows.size) {
+        if (!drawRow(rows[index], body)) break
+        index++
+      }
+      while (index == rows.size && totalIndex < totalRows.size) {
+        if (!drawRow(totalRows[totalIndex], bold)) break
+        totalIndex++
+      }
+      canvas.drawText(pageNumber.toString(), 790f, 575f, body)
+      pdf.finishPage(page)
     }
   }
 

@@ -449,6 +449,16 @@ integration("role-based financial and GridFS workflows", () => {
     ]);
 
 
+    await attendanceUpload(adminAuth, "2026-11-29").expect(200);
+    const exportAttendance = (auth: Record<string, string>) => request(app)
+      .get(`${api}/media/attendance/export`).set(auth)
+      .query({ from: "2026-11-27", to: "2026-11-29" });
+    await exportAttendance(workerAuth).expect(403);
+    const report = await exportAttendance(adminAuth).expect(200);
+    expect(report.body.data.dates).toEqual(["2026-11-27", "2026-11-28", "2026-11-29"]);
+    expect(report.body.data.rows).toEqual(expect.arrayContaining([
+      [profile.name, "P", "A", "NM", "1"],
+    ]));
     const adminDay = await request(app)
       .get(`${api}/media/attendance`)
       .set(adminAuth)

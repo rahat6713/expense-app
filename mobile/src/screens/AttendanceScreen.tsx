@@ -1,7 +1,7 @@
 import React, {useEffect, useState} from 'react';
 import {useIsFocused} from '@react-navigation/native';
 import {useTranslation} from 'react-i18next';
-import {NativeModules, ScrollView, Text, View} from 'react-native';
+import {Alert, NativeModules, ScrollView, Text, View} from 'react-native';
 import {useSelector} from 'react-redux';
 import {api} from '../api/client';
 import {Action, DateField, errorMessage, styles} from '../components/Forms';
@@ -37,6 +37,37 @@ export default function AttendanceScreen() {
       .toISOString()
       .slice(0, 10);
   });
+  const [from, setFrom] = useState(date);
+  const [to, setTo] = useState(date);
+  const [exporting, setExporting] = useState(false);
+
+  async function downloadAttendance() {
+    setExporting(true);
+    try {
+      const {data} = await api.get('/media/attendance/export', {
+        params: {from, to},
+      });
+      if (!data.data.rows.length) {
+        Alert.alert(
+          t('ui.No records found.', {defaultValue: 'No records found.'}),
+        );
+        return;
+      }
+      const saved = await NativeModules.MediaTools.exportPaymentsPdf(
+        JSON.stringify({attendance: true, ...data.data}),
+      );
+      if (saved)
+        Alert.alert(t('ui.Export saved', {defaultValue: 'Export saved'}));
+    } catch (e) {
+      Alert.alert(
+        t('ui.Export failed', {defaultValue: 'Export failed'}),
+        errorMessage(e),
+      );
+    } finally {
+      setExporting(false);
+    }
+  }
+
   const [editing, setEditing] = useState(false);
   const [removedPhotoIds, setRemovedPhotoIds] = useState<string[]>([]);
   const [day, setDay] = useState<AttendanceDay>();
@@ -287,6 +318,38 @@ export default function AttendanceScreen() {
             )}
           </View>
         ))}
+      {admin && !editing && (
+        <View style={styles.card}>
+          <Text accessibilityRole="header" style={styles.title}>
+            {t('ui.Download attendance', {defaultValue: 'Download attendance'})}
+          </Text>
+          <View style={{flexDirection: 'row', gap: 10}}>
+            <View style={{flex: 1}}>
+              <DateField
+                label="From date"
+                value={from}
+                onChange={setFrom}
+                clearable={false}
+                disabled={exporting}
+              />
+            </View>
+            <View style={{flex: 1}}>
+              <DateField
+                label="To date"
+                value={to}
+                onChange={setTo}
+                clearable={false}
+                disabled={exporting}
+              />
+            </View>
+          </View>
+          <Action
+            title="Download attendance PDF"
+            disabled={exporting || !from || !to || from > to}
+            onPress={downloadAttendance}
+          />
+        </View>
+      )}
     </ScrollView>
   );
 }

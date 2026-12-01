@@ -587,6 +587,52 @@ r.get(
   }
 );
 
+r.get("/attendance/export", authorize("ADMIN"), async (req, res) => {
+  const { from, to } = req.query;
+  if (!validAttendanceDate(from) || !validAttendanceDate(to) || from > to)
+    return fail(res, 400, "VALIDATION", "Select a valid attendance date range");
+
+  const dayCount = (Date.parse(to) - Date.parse(from)) / 86_400_000 + 1;
+  if (dayCount > 366)
+    return fail(res, 400, "VALIDATION", "Select an attendance range of up to 366 days");
+
+  const records = await Attendance.find({ date: { $gte: from, $lte: to } })
+    .sort({ date: 1, createdAt: -1, _id: -1 })
+    .lean();
+  const days = new Map<string, typeof records>();
+  for (const record of records) {
+    if (typeof record.date !== "string") continue;
+    let day = days.get(record.date);
+    if (!day) days.set(record.date, day = []);
+    day.push(record);
+  }
+  const profiles = await WorkerProfile.find({
+    $or: [
+      { isDeleted: false },
+      { _id: { $in: records.flatMap(record => record.markedWorkerIds) } },
+    ],
+  }).select("name").sort({ name: 1, _id: 1 }).lean();
+
+  const dates = Array.from({ length: dayCount }, (_, index) =>
+    new Date(Date.parse(from) + index * 86_400_000).toISOString().slice(0, 10)
+  );
+  const statuses = dates.map(date => {
+    const record = attendanceRecord(days.get(date) ?? []);
+    return {
+      marked: new Set(record?.markedWorkerIds.map(String)),
+      present: new Set(record?.presentWorkerIds.map(String)),
+    };
+  });
+  const rows = profiles.map(profile => {
+    const id = String(profile._id);
+    const marks = statuses.map(({marked, present}) =>
+      !marked.has(id) ? "NM" : present.has(id) ? "P" : "A"
+    );
+    return [profile.name, ...marks, String(marks.filter(mark => mark === "P").length)];
+  });
+  return ok(res, { dates, rows });
+});
+
 async function removeStoredFile(id: ObjectId) {
   const db = mongoose.connection.db!;
   const bucketName = process.env.GRIDFS_BUCKET_NAME || "media";

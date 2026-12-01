@@ -154,12 +154,14 @@ export function DateField({
   value,
   onChange,
   includeTime,
+  clearable = true,
   disabled = false,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   includeTime?: boolean;
+  clearable?: boolean;
   disabled?: boolean;
 }) {
   const {t} = useTranslation();
@@ -202,7 +204,7 @@ export function DateField({
         onPress={pick}
         disabled={disabled}
       />
-      {!!value && !includeTime && (
+      {clearable && !!value && !includeTime && (
         <Action
           title="Clear date"
           disabled={disabled}
